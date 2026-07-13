@@ -1,0 +1,4 @@
+websockets==11.0.3
+mss==8.1.0
+Pillow==10.0.1
+pyautogui==0.9.53

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.log
+node_modules/
+build/
+build_agent/
+
+# Per-component PyInstaller outputs are duplicated in the top-level dist folder.
+agent/dist/
+server/dist/
+
+# Generated release archives and the superseded relay executable.
+*.tgz
+dist/vnc-relay.exe

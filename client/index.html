@@ -1,0 +1,463 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Remote Viewer</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 0; margin: 0; background: #f2f4f7; min-height: 100vh; }
+    .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 10; }
+    .modal { background: #fff; border-radius: 12px; padding: 24px; width: 360px; box-shadow: 0 18px 40px rgba(0,0,0,0.18); }
+    .modal h3 { margin-top: 0; font-size: 1.25rem; }
+    .modal input, .modal select { width: 100%; padding: 10px 12px; margin: 10px 0; box-sizing: border-box; border: 1px solid #ccc; border-radius: 6px; }
+    .modal button { width: 100%; padding: 12px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 1rem; cursor: pointer; }
+    .modal button:hover { background: #1d4ed8; }
+    .status { margin-top: 12px; font-size: 0.95rem; color: #555; }
+    #viewer { display: none; padding: 16px; height: 100vh; box-sizing: border-box; }
+    .toolbar { margin-bottom: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .toolbar label { display: flex; align-items: center; gap: 6px; }
+    .toolbar select { padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; }
+    .toolbar button { padding: 8px 12px; border: none; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }
+    .toolbar button:hover { background: #1d4ed8; }
+    #canvas-wrapper { position: relative; overflow: auto; width: 100%; height: calc(100vh - 90px); background: #111; border-radius: 8px; display: flex; align-items: flex-start; justify-content: center; box-sizing: border-box; }
+    #canvas { flex: 0 0 auto; border: 1px solid #444; cursor: default; display: block; background: #000; image-rendering: auto; }
+    #cursor { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="connect-dialog" class="overlay">
+    <div class="modal">
+      <h3>원격 뷰어 연결</h3>
+      <div>
+        <input id="server" type="hidden" />
+      </div>
+      <div>
+        <label>검색된 대상 PC</label>
+        <select id="agent"><option value="">Searching...</option></select>
+      </div>
+      <button id="connect">선택한 PC 연결</button>
+      <div style="margin-top:16px">
+        <label>목록에 없으면 대상 PC의 IP 입력</label>
+        <input id="target-ip" placeholder="예: 10.29.43.77" />
+        <button id="connect-ip">IP로 연결 요청</button>
+      </div>
+      <div class="status" id="status">Server URL을 입력하고 Connect하세요.</div>
+    </div>
+  </div>
+
+  <div id="viewer">
+    <div class="toolbar">
+      <label>Target PC
+        <select id="target"><option value="">Searching...</option></select>
+      </label>
+      <label>Monitor
+        <select id="monitor">
+          <option value="loading">Loading...</option>
+        </select>
+      </label>
+      <label>Zoom
+        <select id="zoom">
+          <option value="1">100%</option>
+          <option value="1.25">125%</option>
+          <option value="1.5">150%</option>
+          <option value="2">200%</option>
+        </select>
+      </label>
+      <button id="fit">Fit to window</button>
+      <button id="change-target">대상 변경</button>
+      <button id="disconnect">종료</button>
+    </div>
+    <div id="canvas-wrapper">
+      <canvas id="canvas"></canvas>
+      <div id="cursor"></div>
+    </div>
+  </div>
+
+  <script>
+    let ws;
+    const serverEl = document.getElementById('server');
+    const agentEl = document.getElementById('agent');
+    const connectBtn = document.getElementById('connect');
+    const disconnectBtn = document.getElementById('disconnect');
+    const changeTargetBtn = document.getElementById('change-target');
+    const connectIpBtn = document.getElementById('connect-ip');
+    const targetIpEl = document.getElementById('target-ip');
+    const connectDialog = document.getElementById('connect-dialog');
+    const viewer = document.getElementById('viewer');
+    const statusEl = document.getElementById('status');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const cursor = document.getElementById('cursor');
+    const monitorEl = document.getElementById('monitor');
+    const targetEl = document.getElementById('target');
+    const zoomEl = document.getElementById('zoom');
+    const fitBtn = document.getElementById('fit');
+    const wrapper = document.getElementById('canvas-wrapper');
+    let lastMoveTime = 0;
+    let zoom = 1;
+    let manualZoom = false;
+    let firstFrame = true;
+    let connectRetry;
+    let agentListTimer;
+    let targetRequestTimer;
+    let pendingTargetIp = '';
+    let decodingFrame = false;
+    let pendingFrame = null;
+
+    function updateAgentLists(agents) {
+      const selected = targetEl.value || agentEl.value;
+      for (const select of [agentEl, targetEl]) {
+        select.innerHTML = '';
+        if (!agents.length) {
+          select.add(new Option('No target PCs online', ''));
+        } else {
+          for (const id of agents) select.add(new Option(id, id));
+          if (agents.includes(selected)) select.value = selected;
+        }
+      }
+    }
+
+    function setStatus(message, error = false) {
+      statusEl.textContent = message;
+      statusEl.style.color = error ? '#b91c1c' : '#475569';
+    }
+
+    function setCanvasSize(width, height) {
+      const changed = canvas.width !== width || canvas.height !== height;
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      const displayWidth = Math.max(1, width * zoom);
+      const displayHeight = Math.max(1, height * zoom);
+      canvas.style.width = `${displayWidth}px`;
+      canvas.style.height = `${displayHeight}px`;
+      return changed;
+    }
+
+    function queueFrame(buffer) {
+      if (decodingFrame) {
+        pendingFrame = buffer;
+        return;
+      }
+      const bytes = new Uint8Array(buffer);
+      if (bytes[0] !== 0) return;
+      decodingFrame = true;
+      const blob = new Blob([buffer.slice(1)], { type: 'image/jpeg' });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      const finish = () => {
+        URL.revokeObjectURL(url);
+        decodingFrame = false;
+        if (pendingFrame) {
+          const next = pendingFrame;
+          pendingFrame = null;
+          queueFrame(next);
+        }
+      };
+      img.onload = () => {
+        const sizeChanged = setCanvasSize(img.width, img.height);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        if (!manualZoom && (firstFrame || sizeChanged)) fitToWindow();
+        firstFrame = false;
+        finish();
+      };
+      img.onerror = finish;
+      img.src = url;
+    }
+
+    function updateScale(value, isManual = true) {
+      zoom = Number(value) || 1;
+      if (isManual) {
+        manualZoom = true;
+      }
+      if (!canvas.width || !canvas.height) return;
+      const displayWidth = Math.max(1, canvas.width * zoom);
+      const displayHeight = Math.max(1, canvas.height * zoom);
+      canvas.style.width = `${displayWidth}px`;
+      canvas.style.height = `${displayHeight}px`;
+    }
+
+    function fitToWindow() {
+      manualZoom = false;
+      if (!canvas.width || !canvas.height) return;
+      const maxWidth = Math.max(1, wrapper.clientWidth - 4);
+      const maxHeight = Math.max(1, wrapper.clientHeight - 4);
+      const fitZoom = Math.min(maxWidth / canvas.width, maxHeight / canvas.height, 2);
+      zoom = Math.max(0.05, fitZoom);
+      zoomEl.value = zoom.toFixed(2);
+      updateScale(zoom, false);
+    }
+
+    function normalizeServerUrl(url) {
+      if (!url) {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${protocol}//${window.location.host}/ws`;
+      }
+      url = url.trim();
+      if (!url) {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${protocol}//${window.location.host}/ws`;
+      }
+      if (url.startsWith('http://')) {
+        url = 'ws://' + url.slice(7);
+      } else if (url.startsWith('https://')) {
+        url = 'wss://' + url.slice(8);
+      }
+      if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
+        url = 'ws://' + url;
+      }
+      url = url.replace(/\/+$/, '');
+      if (!url.endsWith('/ws')) {
+        url += '/ws';
+      }
+      return url;
+    }
+
+    function disconnectViewer() {
+      if (ws) {
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+        ws = null;
+      }
+      clearTimeout(connectRetry);
+      clearInterval(agentListTimer);
+      clearInterval(targetRequestTimer);
+      viewer.style.display = 'none';
+      connectDialog.style.display = 'flex';
+      setStatus('연결이 종료되었습니다. 다시 연결하려면 서버 URL과 Agent ID를 확인하세요.', true);
+    }
+
+    function openViewer(agentId) {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+      const wsUrl = normalizeServerUrl(serverEl.value);
+      setStatus(`Connecting to ${wsUrl}...`);
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'list-agents' }));
+        if (agentId) ws.send(JSON.stringify({ type: 'view', agent: agentId }));
+        clearInterval(agentListTimer);
+        agentListTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'list-agents' }));
+          }
+        }, 2000);
+        connectDialog.style.display = 'none';
+        viewer.style.display = 'block';
+        setStatus('Connected. 화면을 기다리는 중입니다.');
+        if (pendingTargetIp) requestTargetConnection(pendingTargetIp);
+        setTimeout(() => fitToWindow(), 50);
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const message = JSON.parse(ev.data);
+            if (message.type === 'agent-list') {
+              const agents = message.agents || [];
+              updateAgentLists(agents);
+              if (!agentId && agents.length === 1) {
+                agentId = agents[0];
+                targetEl.value = agentId;
+                ws.send(JSON.stringify({ type: 'view', agent: agentId }));
+              } else if (!agentId && agents.length > 1) {
+                viewer.style.display = 'none';
+                connectDialog.style.display = 'flex';
+                setStatus('Select a target PC.');
+              }
+            } else if (message.type === 'connect-target-sent') {
+              setStatus(`${message.ip}에 연결을 요청했습니다. 대상 등록을 기다리는 중입니다.`);
+            } else if (message.type === 'error') {
+              if (message.message === 'agent-not-found') {
+                setStatus(`Waiting for ${agentId || 'a target PC'}...`);
+                clearTimeout(connectRetry);
+                connectRetry = setTimeout(() => {
+                  if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({ type: 'view', agent: agentId }));
+                  }
+                }, 1000);
+              } else {
+                setStatus(`Error: ${message.message}`, true);
+              }
+            } else if (message.type === 'screen-info') {
+              clearTimeout(connectRetry);
+              monitorEl.innerHTML = '';
+              for (const monitor of message.monitors || []) {
+                const option = document.createElement('option');
+                option.value = String(monitor.id);
+                option.textContent = `${monitor.name} (${monitor.width}x${monitor.height})`;
+                monitorEl.appendChild(option);
+              }
+              monitorEl.value = String(message.current || 'all');
+              setCanvasSize(message.width, message.height);
+              if (!manualZoom && firstFrame) {
+                fitToWindow();
+              }
+              setStatus(`Connected: ${message.width}x${message.height} (${message.monitor_count} monitors)`);
+            }
+          } catch (err) {
+            console.warn(err);
+          }
+          return;
+        }
+        const buffer = ev.data;
+        clearTimeout(connectRetry);
+        queueFrame(buffer);
+      };
+
+      ws.onerror = (err) => {
+        console.error('WebSocket error', err);
+        setStatus('WebSocket error 발생. 서버 또는 URL을 확인하세요.', true);
+      };
+
+      ws.onclose = (ev) => {
+        console.log('WebSocket closed', ev);
+        if (ws === null) {
+          return;
+        }
+        if (viewer.style.display === 'block') {
+          ws = null;
+          viewer.style.display = 'none';
+          connectDialog.style.display = 'flex';
+          setStatus('연결이 종료되었습니다. 서버 주소와 Agent ID를 확인하세요.', true);
+        } else {
+          setStatus('연결할 수 없습니다. 서버 주소와 Agent ID를 확인하세요.', true);
+        }
+      };
+    }
+
+    function sendInput(eventType, x, y) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: 'input', input: { event: eventType, x, y } }));
+    }
+
+    function coordFromEvent(e) {
+      const rect = canvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width;
+      const y = (e.clientY - rect.top) / rect.height;
+      return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
+    }
+
+    function updateCursorPosition(e) {
+      const rect = canvas.getBoundingClientRect();
+      cursor.style.left = `${e.clientX - rect.left}px`;
+      cursor.style.top = `${e.clientY - rect.top}px`;
+      cursor.style.display = 'block';
+    }
+
+    function requestTargetConnection(ip) {
+      pendingTargetIp = ip;
+      clearInterval(targetRequestTimer);
+      let attempts = 0;
+      const sendRequest = () => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({ type: 'connect-target', ip }));
+        attempts += 1;
+        if (attempts >= 12) clearInterval(targetRequestTimer);
+      };
+      sendRequest();
+      targetRequestTimer = setInterval(sendRequest, 1000);
+    }
+
+    connectBtn.addEventListener('click', () => {
+      const agentId = agentEl.value.trim();
+      if (!agentId) {
+        setStatus('연결할 대상 PC를 선택하세요.', true);
+        return;
+      }
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'view', agent: agentId }));
+        targetEl.value = agentId;
+        connectDialog.style.display = 'none';
+        viewer.style.display = 'block';
+        firstFrame = true;
+      } else {
+        openViewer(agentId);
+      }
+    });
+
+    connectIpBtn.addEventListener('click', () => {
+      const ip = targetIpEl.value.trim();
+      if (!ip) {
+        setStatus('대상 PC의 IPv4 주소를 입력하세요.', true);
+        return;
+      }
+      setStatus(`${ip}에 연결을 요청하는 중입니다...`);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        requestTargetConnection(ip);
+      } else {
+        pendingTargetIp = ip;
+        openViewer('');
+      }
+    });
+
+    changeTargetBtn.addEventListener('click', () => {
+      viewer.style.display = 'none';
+      connectDialog.style.display = 'flex';
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'list-agents' }));
+      }
+      setStatus('대상 PC를 선택하거나 IP를 입력하세요.');
+    });
+
+    disconnectBtn.addEventListener('click', () => {
+      disconnectViewer();
+    });
+
+    canvas.addEventListener('mousedown', (e) => {
+      const c = coordFromEvent(e);
+      sendInput('mousedown', c.x, c.y);
+      updateCursorPosition(e);
+    });
+
+    canvas.addEventListener('mouseup', (e) => {
+      const c = coordFromEvent(e);
+      sendInput('mouseup', c.x, c.y);
+      updateCursorPosition(e);
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      updateCursorPosition(e);
+      const now = performance.now();
+      if (now - lastMoveTime < 30) return;
+      lastMoveTime = now;
+      const c = coordFromEvent(e);
+      sendInput('mousemove', c.x, c.y);
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      cursor.style.display = 'none';
+    });
+
+    zoomEl.addEventListener('change', (e) => {
+      updateScale(e.target.value);
+    });
+
+    targetEl.addEventListener('change', (e) => {
+      if (!e.target.value || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: 'view', agent: e.target.value }));
+      firstFrame = true;
+      setStatus(`Connecting to ${e.target.value}...`);
+    });
+
+    monitorEl.addEventListener('change', (e) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      firstFrame = true;
+      ws.send(JSON.stringify({ type: 'select-monitor', monitor: e.target.value }));
+    });
+
+    fitBtn.addEventListener('click', fitToWindow);
+    window.addEventListener('resize', fitToWindow);
+
+    window.addEventListener('load', () => {
+      serverEl.value = '';
+      openViewer('');
+    });
+  </script>
+</body>
+</html>

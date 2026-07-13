@@ -1,0 +1,12 @@
+{
+  "name": "vnc-proxy-server",
+  "version": "0.1.0",
+  "description": "Simple WebSocket relay for target agent <-> browser viewer",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "ws": "^8.13.0"
+  }
+}
