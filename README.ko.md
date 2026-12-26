@@ -1,4 +1,9 @@
-vncBrowser 프로토타입 — 한글 실행 안내
+# VNC_Window — 한글 실행 안내
+
+**한국어** · [English](README.md)
+
+> 프로토타입: WebSocket 중계 서버를 통해 브라우저에서 Windows PC 화면을 보고 간단히 제어합니다. 인증·암호화가 없으므로 외부 네트워크에 노출하지 마십시오.
+
 
 개요
 
@@ -21,7 +26,7 @@ vncBrowser 프로토타입 — 한글 실행 안내
 1) 서버 실행 (서버 머신에서)
 
 ```powershell
-cd "prototype\dist"
+cd "dist"
 .\vnc-relay.exe
 ```
 
@@ -30,7 +35,7 @@ cd "prototype\dist"
 - `YOUR_SERVER_IP`를 실제 서버 IP로 변경하세요.
 
 ```powershell
-cd "prototype\dist"
+cd "dist"
 .\agent.exe
 ```
 
@@ -41,7 +46,7 @@ cd "prototype\dist"
 
 3) 뷰어(브라우저)
 
-- `prototype\client\index.html`을 브라우저로 열고, Server URL에 `ws://YOUR_SERVER_IP:8080`, Agent에 `agent1` 입력 후 Connect 클릭.
+- `client\index.html`을 브라우저로 열고, Server URL에 `ws://YOUR_SERVER_IP:8080`, Agent에 `agent1` 입력 후 Connect 클릭.
 - 뷰어에서 Zoom을 조정하면 원격 화면을 더 크게 볼 수 있습니다.
 
 네트워크 설정
@@ -65,3 +70,6 @@ cd "prototype\dist"
 - 에이전트를 Windows 서비스로 등록하는 설치 패키지(MSI) 생성
 - 에이전트 동작 최소 권한 가이드
 
+## 라이선스
+
+저장소에 라이선스 파일이 없어 기본적으로 모든 권리가 소유자에게 있습니다. 의존성은 각자의 라이선스를 따릅니다.

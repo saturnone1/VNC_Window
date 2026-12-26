@@ -1,47 +1,59 @@
-Prototype: Browser-based remote viewing via a WebSocket relay
+# VNC_Window
 
-Architecture
+[한국어](README.ko.md) · **English**
 
-- `server` - Node.js WebSocket relay. Agents register and send frames; viewers subscribe and receive frames. Server simply relays frames and input events.
-- `agent` - Python agent that captures the screen, encodes JPEG frames and sends them to the server. It also listens for input events and uses `pyautogui` to synthesize mouse events.
-- `client` - A single-file HTML viewer that connects to the server and displays incoming frames.
+> Prototype: browser-based remote viewing and basic control of a Windows PC through a WebSocket relay.
 
-Quick start (local test)
+![Server](https://img.shields.io/badge/relay-Node.js%20%7C%20Python-339933)
+![Agent](https://img.shields.io/badge/agent-Python-3776AB)
+![Status](https://img.shields.io/badge/status-prototype-orange)
 
-1) Server
+> **Prototype only.** There is no authentication or encryption. Do not expose it to the open Internet; for production use a mature tool such as Apache Guacamole, MeshCentral or RustDesk.
 
-```bash
-cd prototype/server
-npm install
-npm start
+## Features
+
+- Agent captures the screen, encodes JPEG frames and sends them to the relay (binary WebSocket frames).
+- Single-file HTML viewer (`client/index.html`) with zoom; no install needed on the viewing PC.
+- Agent injects mouse/keyboard events from the viewer (via `pyautogui`; may need elevated rights and can be blocked by security software).
+- Agent options: `--id` (default: computer name), `--server` (default: automatic LAN discovery), `--interval`, `--scale`, `--quality`.
+- Two relay implementations: Node.js (`server/index.js`) and Python (`server/server.py`, with LAN discovery and a packaged `vnc-relay.exe`).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  agent["Agent (Python)<br/>screen capture · JPEG · input injection"] -- "frames (WebSocket)" --> relay["Relay server<br/>Node.js or Python :8080"]
+  relay -- "frames" --> viewer[Browser viewer<br/>client/index.html]
+  viewer -- "mouse / keyboard events" --> relay
+  relay -- "input events" --> agent
 ```
 
-2) Agent (on target Windows machine)
-
-Create a Python virtualenv, then:
-
-```bash
-cd prototype/agent
-python -m pip install -r requirements.txt
-python agent.py --id agent1 --server ws://YOUR_SERVER:8080 --interval 0.5
+```text
+server/   WebSocket relay (index.js, server.py, vnc-relay.spec)
+agent/    capture + input agent (agent.py, requirements.txt)
+client/   single-file HTML viewer
+dist/     prebuilt agent.exe and viewer.exe
 ```
 
-3) Viewer (on any PC with a browser)
+## Quick start
 
-- Open `prototype/client/index.html` in a browser (or host it on a simple HTTP server).
-- Enter server URL (e.g. `ws://YOUR_SERVER:8080`) and `agent1`, click Connect.
+```bash
+# 1) relay (Node.js)
+cd server && npm install && npm start        # listens on port 8080 (Python: VNC_RELAY_PORT overrides)
 
-Security and production notes
+# 2) agent on the target Windows PC
+cd agent && python -m pip install -r requirements.txt
+python agent.py --id agent1 --server ws://RELAY_HOST:8080 --interval 0.5
 
-- This is a minimal prototype. Do NOT expose this server to the open Internet without TLS, authentication, and access controls.
-- Frame data is sent as base64 JPEG; for performance use binary frames and/or WebRTC for lower-latency streaming.
-- Input handling is naive and assumes normalized coordinates; clicking/keyboard injection requires careful hardening.
-- Consider using Apache Guacamole, MeshCentral, or RustDesk for production-grade features.
+# 3) viewer: open client/index.html, enter ws://RELAY_HOST:8080 and agent1, click Connect
+```
 
-Next recommended steps
+Open TCP port 8080 on the relay host's firewall for other PCs. See [README.ko.md](README.ko.md) for the packaged `.exe` workflow and a troubleshooting checklist (Korean).
 
-- Add TLS & authentication on the server.
-- Use binary WebSocket frames and reduce latency.
-- Implement viewer session lifecycle and agent authorization.
-- Add quality/adaptive bitrate and optional audio.
+## Requirements
 
+Node.js (Node relay) or Python with the packages in `server/requirements.txt`; Python and `agent/requirements.txt` on the target PC; a modern browser.
+
+## License
+
+No license file is present in this repository, so all rights are reserved by the owner by default. Dependencies (`ws`, `pyautogui`, `websockets`, …) keep their own licenses.
